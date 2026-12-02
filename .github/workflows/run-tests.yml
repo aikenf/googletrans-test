@@ -15,10 +15,18 @@ jobs:
   build:
     runs-on: ubuntu-latest
     permissions:
-      contents: write   # needed to push history/heatmap
+      contents: write   # needed to push orphan data branch
     steps:
       - name: Checkout Code
         uses: actions/checkout@v7
+
+      - name: Checkout Existing Telemetry Data (orphan branch)
+        uses: actions/checkout@v7
+        with:
+          ref: data
+          path: data
+          fetch-depth: 1
+        continue-on-error: true
 
       - name: Set up Python
         uses: actions/setup-python@v7
@@ -27,32 +35,26 @@ jobs:
           cache: "pip"
 
       - name: Install Dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
+        run: pip install -r requirements.txt
 
       - name: Run Tests and Generate Report
         run: python generate_report.py
 
-      - name: Commit and Push Updated Test History
+      - name: Push Single-Commit Orphan Data Branch
         env:
-          BRANCH: ${{ github.ref_name }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          cd data
+          rm -rf .git
+          git init -b data
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add data/history.json data/*.svg README.md
-          if ! git diff --staged --quiet; then
-            git commit -m "chore: update test history and heatmap [skip ci]"
-            for attempt in 1 2 3; do
-              git pull --rebase --autostash origin "$BRANCH" \
-                && git push origin "$BRANCH" && break
-              echo "Push attempt $attempt failed, retrying..."
-              sleep $((attempt * 5))
-            done
-          fi
+          git add history.csv latest_run.json heatmap_dark.svg heatmap_light.svg hourly_heatmap_dark.svg hourly_heatmap_light.svg
+          git commit -m "chore: update test history and heatmaps"
+          git push --force "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" data
 
       - name: Verify report output exists
-        run: test -f public/index.html && ls -la public/
+        run: test -f public/index.html && ls -lh public/
 
       - name: Setup GitHub Pages
         uses: actions/configure-pages@v6

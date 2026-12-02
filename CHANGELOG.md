@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-02
+
+### Changed
+- **Consolidated Hourly CSV Telemetry (`data/history.csv` + `data/latest_run.json`):** Migrated from the 30 MB pretty-printed `data/history.json` (which duplicated full per-test stack traces on every run) to a compact append-only hourly CSV (~54 KB for 1,245 hours, >99.8% reduction) retaining at most one worst-run summary row per `(date, hour)`. Detailed per-test results are stored only for the latest run in `data/latest_run.json`.
+- **Streamlined Shared-Client Async Test Suite (`tests/test_googletrans.py`):** Replaced the duplicate 20-test `pytest` + `unittest` subprocess runners with a single 5-check in-process async suite that reuses one `Translator` / `httpx.AsyncClient`, runs checks concurrently via `asyncio.gather()`, and fails fast immediately on HTTP 429 or timeout.
+- **Orphan `data` Branch Storage:** Moved telemetry data (`history.csv`, `latest_run.json`, and 4 dark/light SVG heatmaps) out of `main` onto a single-commit orphan `data` branch updated via CI. Updated `README.md` to reference SVGs directly from the `data` branch and updated both GitHub Actions workflows to pull telemetry from `data`.
+- **Lighter CI & Dependencies:** Removed unnecessary `pip install --upgrade pip` and dropped `pytest`/`pytest-asyncio` from runtime `requirements.txt` (moved to optional `[dev]` extras in `pyproject.toml`). Dropped the 2 duplicate default SVG files (`heatmap.svg`, `hourly_heatmap.svg`).
+
 ## [1.0.5] - 2026-10-10
 
 ### Added

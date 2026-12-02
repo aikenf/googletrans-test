@@ -1,25 +1,26 @@
 #!/usr/bin/env python3
-import sys
-import os
-import time
+import csv
 import html
-import unittest
 import json
-import subprocess
-import traceback
-from datetime import datetime
+import os
 import re
+import sys
+import time
+from datetime import datetime, timezone
 from generate_heatmap import generate_svg_heatmap, generate_hourly_svg_heatmap
+
+HISTORY_CSV_PATH = "data/history.csv"
+LEGACY_HISTORY_JSON_PATH = "data/history.json"
+LATEST_RUN_JSON_PATH = "data/latest_run.json"
+CSV_FIELDNAMES = ["timestamp", "total", "passed", "failed", "rate_limit", "trigger"]
+
 
 def sanitize_details(text):
     if not text:
         return "Test completed successfully."
     cleaned = text
-    # Normalize File ".../tests/..." references
     cleaned = re.sub(r'File \"[^\"]*?[/\\\\]tests[/\\\\](test_[^\\\"]+)\"', r'File "tests/\1"', cleaned)
-    # Normalize pytest error lines like ".../tests/test_pytest_suite.py:176: Failed"
     cleaned = re.sub(r'/[^\s:\"]+[/\\\\]tests[/\\\\](test_[^:\s\"]+)', r'tests/\1', cleaned)
-    # Generic replacement of user home directories & workspace paths
     cleaned = re.sub(r'/(?:home|Users)/[^/\s]+/(?:[^/\s]+/)*tests/', 'tests/', cleaned)
     cleaned = re.sub(r'/opt/hostedtoolcache/[^/\s]+/[^/\s]+/[^/\s]+/lib/[^/\s]+/', '<python-lib>/', cleaned)
     cleaned = re.sub(r'/usr/lib/python[^/\s]+/', '<python-lib>/', cleaned)
@@ -28,204 +29,158 @@ def sanitize_details(text):
     cleaned = re.sub(r'/(?:home|Users)/[^/\s]+', '~', cleaned)
     return cleaned
 
-def run_unittest_suite():
-    # Run unittest via subprocess to extract tested, expected, returned attributes
-    code = """
-import unittest
-import json
-import traceback
-import time
 
-class CustomResult(unittest.TestResult):
-    def __init__(self):
-        super().__init__()
-        self.results = []
-        self._start_times = {}
-
-    def startTest(self, test):
-        super().startTest(test)
-        self._start_times[test.id()] = time.perf_counter()
-
-    def _get_duration_str(self, test):
-        start = self._start_times.get(test.id())
-        if start is not None:
-            elapsed = time.perf_counter() - start
-            return f"{elapsed:.3f}s"
-        return "0.000s"
-
-    def _extract_details(self, test, default_details="Test completed successfully."):
-        tested = getattr(test, "tested", None)
-        expected = getattr(test, "expected", None)
-        returned = getattr(test, "returned", None)
-        doc = (test._testMethodDoc or "").strip()
-        return {
-            "doc": doc,
-            "tested": tested if tested else "N/A",
-            "expected": expected if expected else "N/A",
-            "returned": returned if returned else "N/A",
-            "log": default_details
-        }
-
-    def addSuccess(self, test):
-        info = self._extract_details(test, "Test completed successfully.")
-        self.results.append({
-            "suite": "unittest",
-            "name": test._testMethodName,
-            "status": "passed",
-            "duration": self._get_duration_str(test),
-            "doc": info["doc"],
-            "tested": info["tested"],
-            "expected": info["expected"],
-            "returned": info["returned"],
-            "details": info["log"]
-        })
-
-    def addFailure(self, test, err):
-        exctype, value, tb = err
-        tb_str = "".join(traceback.format_exception(exctype, value, tb))
-        status = "Error 429 - rate limit" if ("429" in str(value) or "too many requests" in str(value).lower() or "rate limit" in str(value).lower()) else "failed"
-        info = self._extract_details(test, tb_str)
-        self.results.append({
-            "suite": "unittest",
-            "name": test._testMethodName,
-            "status": status,
-            "duration": self._get_duration_str(test),
-            "doc": info["doc"],
-            "tested": info["tested"],
-            "expected": info["expected"],
-            "returned": info["returned"],
-            "details": tb_str
-        })
-
-    def addError(self, test, err):
-        exctype, value, tb = err
-        tb_str = "".join(traceback.format_exception(exctype, value, tb))
-        status = "Error 429 - rate limit" if ("429" in str(value) or "too many requests" in str(value).lower() or "rate limit" in str(value).lower()) else "failed"
-        info = self._extract_details(test, tb_str)
-        self.results.append({
-            "suite": "unittest",
-            "name": test._testMethodName,
-            "status": status,
-            "duration": self._get_duration_str(test),
-            "doc": info["doc"],
-            "tested": info["tested"],
-            "expected": info["expected"],
-            "returned": info["returned"],
-            "details": tb_str
-        })
-
-loader = unittest.TestLoader()
-suite = loader.discover("tests", pattern="test_unittest_*.py")
-collector = CustomResult()
-suite.run(collector)
-print(json.dumps(collector.results))
-"""
-    res = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
-    try:
-        return json.loads(res.stdout)
-    except Exception as e:
-        print("Error parsing unittest stdout:", res.stdout, res.stderr)
-        return []
-
-def run_pytest_suite():
-    # Run pytest via subprocess and extract user_properties or docstrings
-    code = """
-import pytest
-import json
-import time
-
-class PytestPluginCollector:
-    def __init__(self):
-        self.test_results = []
-
-    def pytest_runtest_logreport(self, report):
-        if report.when == "call":
-            duration = report.duration
-            name = report.nodeid.split("::")[-1]
-
-            user_props = dict(report.user_properties)
-            tested = user_props.get("tested", "N/A")
-            expected = user_props.get("expected", "N/A")
-            returned = user_props.get("returned", "N/A")
-
-            if report.passed:
-                status = "passed"
-                details = "Test completed successfully."
-            elif report.failed:
-                longrepr = str(report.longrepr)
-                status = "Error 429 - rate limit" if ("429" in longrepr or "too many requests" in longrepr.lower() or "rate limit" in longrepr.lower()) else "failed"
-                details = longrepr
-            else:
-                status = "skipped"
-                details = str(report.longrepr)
-
-            self.test_results.append({
-                "suite": "pytest",
-                "name": name,
-                "status": status,
-                "duration": f"{duration:.3f}s",
-                "doc": f"Pytest item: {report.nodeid}",
-                "tested": tested,
-                "expected": expected,
-                "returned": returned,
-                "details": details
-            })
-
-collector = PytestPluginCollector()
-pytest.main(["-q", "tests/test_pytest_suite.py"], plugins=[collector])
-print("JSON_START")
-print(json.dumps(collector.test_results))
-"""
-    res = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
-    stdout = res.stdout
-    if "JSON_START" in stdout:
-        json_part = stdout.split("JSON_START")[-1].strip()
-        try:
-            return json.loads(json_part)
-        except Exception as e:
-            print("Error parsing pytest output:", json_part)
-            return []
+def _normalize_timestamp(ts):
+    """Normalize timestamp strings to 'YYYY-MM-DD HH:MM' and return (date_str, hour_str, short_ts)."""
+    if not ts:
+        return "", "00", ""
+    ts = str(ts).strip()
+    if " " in ts:
+        d_str, t_str = ts.split(" ", 1)
+        t_parts = t_str.split(":")
+        hh = t_parts[0].zfill(2)
+        mm = t_parts[1].zfill(2) if len(t_parts) > 1 else "00"
+    elif "T" in ts:
+        d_str, t_str = ts.split("T", 1)
+        t_parts = t_str.split(":")
+        hh = t_parts[0].zfill(2)
+        mm = t_parts[1].zfill(2) if len(t_parts) > 1 else "00"
     else:
-        print("Pytest stdout error:", stdout, res.stderr)
-        return []
+        d_str, hh, mm = ts, "00", "00"
+    return d_str, hh, f"{d_str} {hh}:{mm}"
 
-def load_history(history_file="data/history.json"):
-    if os.path.exists(history_file):
+
+def consolidate_hourly_history(entries):
+    """
+    Consolidate execution records to at most one summary row per (date, hour),
+    preserving the worst result (max failed, then min passed, then max rate_limit,
+    then latest timestamp).
+    """
+    buckets = {}
+    for entry in entries:
+        ts_raw = entry.get("timestamp") or entry.get("date", "")
+        d_str, hh, ts_short = _normalize_timestamp(ts_raw)
+        if not d_str:
+            continue
+        key = (d_str, hh)
+        rec = {
+            "date": d_str,
+            "timestamp": ts_short,
+            "total": int(entry.get("total", 0)),
+            "passed": int(entry.get("passed", 0)),
+            "failed": int(entry.get("failed", 0)),
+            "rate_limit": int(entry.get("rate_limit", 0)),
+            "trigger": entry.get("trigger") or "manually triggered",
+        }
+        prev = buckets.get(key)
+        if prev is None or (
+            rec["failed"],
+            -rec["passed"],
+            rec["rate_limit"],
+            rec["timestamp"],
+        ) > (
+            prev["failed"],
+            -prev["passed"],
+            prev["rate_limit"],
+            prev["timestamp"],
+        ):
+            buckets[key] = rec
+
+    return sorted(buckets.values(), key=lambda r: r["timestamp"])
+
+
+def _load_latest_run(latest_file=LATEST_RUN_JSON_PATH):
+    if not latest_file or not os.path.exists(latest_file):
+        return None
+    try:
+        with open(latest_file, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            if isinstance(data, dict):
+                return data
+    except Exception as e:
+        print(f"Warning: could not read {latest_file}: {e}")
+    return None
+
+
+def _attach_latest_details(history, latest_run):
+    if not history or not latest_run or not latest_run.get("results"):
+        return history
+    latest_ts = _normalize_timestamp(latest_run.get("timestamp", ""))[2]
+    # Attach detailed test results to matching entry (or the most recent entry if same hour)
+    for entry in reversed(history):
+        if entry.get("timestamp") == latest_ts:
+            entry["results"] = latest_run["results"]
+            return history
+    latest_key = _normalize_timestamp(latest_run.get("timestamp", ""))[:2]
+    for entry in reversed(history):
+        if _normalize_timestamp(entry.get("timestamp", ""))[:2] == latest_key:
+            entry["results"] = latest_run["results"]
+            return history
+    return history
+
+
+def load_history(history_file=HISTORY_CSV_PATH, latest_file=LATEST_RUN_JSON_PATH):
+    entries = []
+    if history_file.endswith(".csv") and os.path.exists(history_file):
         try:
-            with open(history_file, "r", encoding="utf-8") as f:
+            with open(history_file, "r", encoding="utf-8", newline="") as f:
+                reader = csv.DictReader(f)
+                for row in reader:
+                    d_str, _, ts_short = _normalize_timestamp(row.get("timestamp", ""))
+                    if not d_str:
+                        continue
+                    entries.append({
+                        "date": d_str,
+                        "timestamp": ts_short,
+                        "total": int(row.get("total", 0)),
+                        "passed": int(row.get("passed", 0)),
+                        "failed": int(row.get("failed", 0)),
+                        "rate_limit": int(row.get("rate_limit", 0)),
+                        "trigger": row.get("trigger") or "manually triggered",
+                    })
+        except Exception as e:
+            print(f"Error loading history from {history_file}: {e}")
+    elif os.path.exists(LEGACY_HISTORY_JSON_PATH if history_file.endswith(".csv") else history_file):
+        legacy_path = LEGACY_HISTORY_JSON_PATH if history_file.endswith(".csv") else history_file
+        try:
+            with open(legacy_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
                 if isinstance(data, list):
-                    for entry in data:
-                        for r in entry.get("results", []):
-                            if "details" in r:
-                                r["details"] = sanitize_details(r["details"])
-                    return data
+                    entries = consolidate_hourly_history(data)
                 elif isinstance(data, dict):
-                    # Migration fallback from legacy dict format
                     list_data = []
                     for k, v in data.items():
                         entry = {"date": k}
                         entry.update(v)
-                        if "trigger" not in entry:
-                            entry["trigger"] = "manually triggered"
-                        for r in entry.get("results", []):
-                            if "details" in r:
-                                r["details"] = sanitize_details(r["details"])
                         list_data.append(entry)
-                    return list_data
+                    entries = consolidate_hourly_history(list_data)
         except Exception as e:
-            print(f"Error loading history from {history_file}: {e}")
-    return []
+            print(f"Error loading legacy history from {legacy_path}: {e}")
 
-def update_history(results, history_file="data/history.json"):
-    history = load_history(history_file)
+    latest_run = _load_latest_run(latest_file)
+    return _attach_latest_details(entries, latest_run)
 
-    today_str = datetime.now().strftime("%Y-%m-%d")
-    timestamp_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+def save_history_csv(history, history_file=HISTORY_CSV_PATH):
+    os.makedirs(os.path.dirname(history_file) or ".", exist_ok=True)
+    consolidated = consolidate_hourly_history(history)
+    with open(history_file, "w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=CSV_FIELDNAMES, lineterminator="\n")
+        writer.writeheader()
+        for entry in consolidated:
+            writer.writerow({k: entry[k] for k in CSV_FIELDNAMES})
+    return consolidated
+
+
+def update_history(results, history_file=HISTORY_CSV_PATH, latest_file=LATEST_RUN_JSON_PATH):
+    history = load_history(history_file, latest_file=None)
+
+    now_utc = datetime.now(timezone.utc)
+    today_str = now_utc.strftime("%Y-%m-%d")
+    timestamp_str = now_utc.strftime("%Y-%m-%d %H:%M")
 
     total_tests = len(results)
     passed_count = sum(1 for r in results if r["status"] == "passed")
-    # Both 'failed' and 'Error 429 - rate limit' count as failed tests
     failed_count = sum(1 for r in results if r["status"] in ("failed", "Error 429 - rate limit"))
     rate_limit_count = sum(1 for r in results if r["status"] == "Error 429 - rate limit")
 
@@ -239,7 +194,7 @@ def update_history(results, history_file="data/history.json"):
             r_copy["details"] = sanitize_details(r_copy["details"])
         sanitized_results.append(r_copy)
 
-    new_entry = {
+    new_summary = {
         "date": today_str,
         "timestamp": timestamp_str,
         "total": total_tests,
@@ -247,25 +202,29 @@ def update_history(results, history_file="data/history.json"):
         "failed": failed_count,
         "rate_limit": rate_limit_count,
         "trigger": trigger,
-        "results": sanitized_results
     }
 
-    history.append(new_entry)
+    history.append(new_summary)
+    consolidated = save_history_csv(history, history_file)
 
-    os.makedirs(os.path.dirname(history_file) or ".", exist_ok=True)
-    with open(history_file, "w", encoding="utf-8") as f:
-        json.dump(history, f, indent=2)
+    latest_payload = dict(new_summary)
+    latest_payload["results"] = sanitized_results
+    os.makedirs(os.path.dirname(latest_file) or ".", exist_ok=True)
+    with open(latest_file, "w", encoding="utf-8") as f:
+        json.dump(latest_payload, f, separators=(",", ":"))
 
-    return history
+    return _attach_latest_details(consolidated, latest_payload)
+
 
 def generate_html_report(results=None, history=None, output_file="public/index.html"):
-    os.makedirs(os.path.dirname(output_file), exist_ok=True)
+    os.makedirs(os.path.dirname(output_file) or ".", exist_ok=True)
     if history is None:
-        history = load_history("data/history.json")
+        history = load_history(HISTORY_CSV_PATH, LATEST_RUN_JSON_PATH)
 
     total_runs_count = len(history)
+    now_utc = datetime.now(timezone.utc)
     latest_run = history[-1] if history else {
-        "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "timestamp": now_utc.strftime("%Y-%m-%d %H:%M"),
         "total": len(results) if results else 0,
         "passed": sum(1 for r in results if r["status"] == "passed") if results else 0,
         "failed": sum(1 for r in results if r["status"] in ("failed", "Error 429 - rate limit")) if results else 0,
@@ -274,7 +233,7 @@ def generate_html_report(results=None, history=None, output_file="public/index.h
         "results": results or []
     }
 
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    now_str = now_utc.strftime("%Y-%m-%d %H:%M:%S")
     heatmap_dark_svg = generate_svg_heatmap(history, theme="dark")
     heatmap_light_svg = generate_svg_heatmap(history, theme="light")
     hourly_heatmap_dark_svg = generate_hourly_svg_heatmap(history, theme="dark")
@@ -283,8 +242,8 @@ def generate_html_report(results=None, history=None, output_file="public/index.h
     # 5 Most Recent Runs
     recent_5_runs = list(reversed(history[-5:]))
 
-    # Serialize history to JSON string safely for embedding in JS
-    history_json_str = json.dumps(history)
+    # Serialize history compactly for embedding in JS
+    history_json_str = json.dumps(history, separators=(",", ":"))
 
     html_content = f"""<!DOCTYPE html>
 <html lang="en">
@@ -849,7 +808,7 @@ def generate_html_report(results=None, history=None, output_file="public/index.h
     <div class="container">
         <header>
             <div class="header-info">
-                <h1>googletrans Test Suite Dashboard <span class="version-pill">v1.0.5</span></h1>
+                <h1>googletrans Test Suite Dashboard <span class="version-pill">v1.1.0</span></h1>
                 <div class="subtitle">Generated on {now_str} UTC | Package: googletrans 4.0.2</div>
             </div>
             <div class="header-actions">
@@ -1002,10 +961,17 @@ def generate_html_report(results=None, history=None, output_file="public/index.h
             const results = run.results;
 
             if (!results || results.length === 0) {
+                const statusBadge = (run.failed || 0) === 0
+                    ? '<span class="stat-chip passed">Passed</span>'
+                    : ((run.rate_limit || 0) > 0
+                        ? '<span class="stat-chip ratelimit">Rate Limited (429)</span>'
+                        : '<span class="stat-chip failed">Failed</span>');
                 container.innerHTML = `
                     <div class="no-details-msg">
-                        <h3>Detailed test logs not captured for this historical run</h3>
+                        <h3>Consolidated Hourly Summary (${escapeHtml(run.timestamp || run.date || '')})</h3>
+                        <p style="margin: 0.75rem 0;">${statusBadge}</p>
                         <p>Summary: ${run.passed || 0} passed, ${run.failed || 0} failed (${run.rate_limit || 0} rate limited) out of ${run.total || 0} total tests.</p>
+                        <p style="font-size: 0.8rem; opacity: 0.75;">Per-test logs are retained only for the most recent run to keep historical data compact.</p>
                     </div>
                 `;
                 return;
@@ -1190,6 +1156,7 @@ def generate_html_report(results=None, history=None, output_file="public/index.h
     print(f"Report generated successfully at: {output_file}")
 
 def save_heatmap_assets(history):
+    os.makedirs("data", exist_ok=True)
     dark_svg = generate_svg_heatmap(history, theme="dark")
     light_svg = generate_svg_heatmap(history, theme="light")
     hourly_dark_svg = generate_hourly_svg_heatmap(history, theme="dark")
@@ -1199,15 +1166,11 @@ def save_heatmap_assets(history):
         f.write(dark_svg)
     with open("data/heatmap_light.svg", "w", encoding="utf-8") as f:
         f.write(light_svg)
-    with open("data/heatmap.svg", "w", encoding="utf-8") as f:
-        f.write(dark_svg)
 
     with open("data/hourly_heatmap_dark.svg", "w", encoding="utf-8") as f:
         f.write(hourly_dark_svg)
     with open("data/hourly_heatmap_light.svg", "w", encoding="utf-8") as f:
         f.write(hourly_light_svg)
-    with open("data/hourly_heatmap.svg", "w", encoding="utf-8") as f:
-        f.write(hourly_dark_svg)
 
     print("Heatmap SVGs (dark & light) generated successfully in data/")
 
@@ -1238,7 +1201,7 @@ def print_test_summary(title, results, is_suite=True, list_failures=True):
 
     breakdown = ", ".join(parts)
     test_word = "test" if total == 1 else "tests"
-    executed_str = f"all {total} {test_word} executed" if total > 1 else f"1 test executed"
+    executed_str = f"all {total} {test_word} executed" if total > 1 else "1 test executed"
     print(f"{prefix}: {executed_str} ({breakdown}).")
 
     if list_failures and failed_items:
@@ -1250,22 +1213,19 @@ def print_test_summary(title, results, is_suite=True, list_failures=True):
 if __name__ == "__main__":
     if "--skip-tests" in sys.argv:
         print("Skipping tests (--skip-tests). Rendering dashboard from existing history...")
-        history = load_history("data/history.json")
+        history = load_history(HISTORY_CSV_PATH, LATEST_RUN_JSON_PATH)
         save_heatmap_assets(history)
         generate_html_report(history=history, output_file="public/index.html")
     else:
-        print("Running unittest suite...")
-        unittest_results = run_unittest_suite()
-        print_test_summary("Unittest", unittest_results)
+        from tests.test_googletrans import run_suite
 
-        print("Running pytest suite...")
-        pytest_results = run_pytest_suite()
-        print_test_summary("Pytest", pytest_results)
+        print("Running streamlined async googletrans test suite...")
+        t0 = time.perf_counter()
+        results = run_suite()
+        elapsed = time.perf_counter() - t0
+        print_test_summary(f"Test suite ({elapsed:.2f}s)", results)
 
-        combined_results = unittest_results + pytest_results
-        print_test_summary("Combined summary", combined_results, is_suite=False, list_failures=False)
-
-        history = update_history(combined_results, "data/history.json")
+        history = update_history(results, HISTORY_CSV_PATH, LATEST_RUN_JSON_PATH)
         save_heatmap_assets(history)
-        generate_html_report(combined_results, history, "public/index.html")
+        generate_html_report(results, history, "public/index.html")
 

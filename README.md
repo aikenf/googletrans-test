@@ -3,32 +3,32 @@
 ![GitHub License](https://img.shields.io/github/license/aikenf/googletrans-test)
 ![GitHub Release](https://img.shields.io/github/v/release/aikenf/googletrans-test)
 
-A comprehensive test suite and dashboard for validating the [`googletrans`](https://pypi.org/project/googletrans/) Python package (targeting version `4.0.2`).
+A lightweight, fast test suite and status dashboard for validating the [`googletrans`](https://pypi.org/project/googletrans/) Python package (targeting version `4.0.2`).
 
 ## Overview
 
 `googletrans` is a free and unlimited Python library that implements the Google Translate API. It uses Google Translate's AJAX API to make calls to detect and translate text.
 
 This repository provides:
-1. **Independent Test Suites:** Runs test cases using both `pytest` and Python's built-in `unittest` framework.
-2. **Interactive HTML Test Dashboard:** Automatically runs both test suites and produces a styled, searchable `index.html` report with dark and light theme switching, collapsible test details, and clear status badges (e.g., `passed`, `failed`, `Error 429 - rate limit`).
-3. **Hourly Automated Testing & Dual Heatmap Tracking:** Scheduled hourly execution (at minute :13 UTC) with persistent test results stored as an appending list in `data/history.json`, paired with both a full-year daily heatmap and a granular 24-hour execution matrix across the past 53 days.
-4. **Automated GitHub Pages Deployment:** Continuous integration via GitHub Actions deploys the test dashboard to GitHub Pages on every push and hourly schedule.
+1. **Streamlined Async Test Suite (`tests/test_googletrans.py`):** 5 focused checks using a single shared `Translator` / `httpx.AsyncClient`, concurrent execution via `asyncio.gather()`, and immediate fail-fast on HTTP 429 / rate-limit errors.
+2. **Interactive HTML Test Dashboard:** Generates a compact `public/index.html` report with dark/light theme switching, clickable daily & hourly heatmaps, consolidated hourly summaries, and full per-test details for the latest run.
+3. **Lightweight Telemetry on Orphan `data` Branch:** Hourly results are consolidated to 1 summary row per `(date, hour)` in `history.csv` (plus `latest_run.json` and dark/light SVG heatmaps) and force-pushed as a single commit to the orphan `data` branch, keeping `main` clean and the repository under 1 MB.
+4. **Automated GitHub Pages Deployment:** CI builds and deploys the dashboard to GitHub Pages using the code from `main` and telemetry from the `data` branch.
 
 ## Daily Test Execution Heatmap
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="data/heatmap_dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="data/heatmap_light.svg">
-  <img alt="Test Suite Execution Heatmap" src="data/heatmap.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/aikenf/googletrans-test/data/heatmap_dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/aikenf/googletrans-test/data/heatmap_light.svg">
+  <img alt="Test Suite Execution Heatmap" src="https://raw.githubusercontent.com/aikenf/googletrans-test/data/heatmap_dark.svg">
 </picture>
 
 ## Hourly Test Execution Heatmap (Past 53 Days)
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="data/hourly_heatmap_dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="data/hourly_heatmap_light.svg">
-  <img alt="Hourly Test Execution Heatmap" src="data/hourly_heatmap.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/aikenf/googletrans-test/data/hourly_heatmap_dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/aikenf/googletrans-test/data/hourly_heatmap_light.svg">
+  <img alt="Hourly Test Execution Heatmap" src="https://raw.githubusercontent.com/aikenf/googletrans-test/data/hourly_heatmap_dark.svg">
 </picture>
 
 ---
@@ -52,8 +52,8 @@ result = await translator.translate("hello", dest="es")
 # or asyncio.run(translator.translate("hello", dest="es"))
 ```
 
-### 3. Rate Limits (HTTP 429) & IP Blocks
-Because `googletrans` uses public Google Translate endpoints without an official API key, rapid or bulk requests may temporarily trigger HTTP 429 (Too Many Requests) or IP bans. Our test suite handles rate limit exceptions and tags them appropriately in the HTML test report.
+### 3. Rate Limits (HTTP 429) & Fail-Fast Behavior
+Because `googletrans` uses public Google Translate endpoints without an official API key, rapid or bulk requests may temporarily trigger HTTP 429 (Too Many Requests) or silent as-is fallbacks. The suite runs a fast canary check first and immediately short-circuits remaining network calls on HTTP 429 or timeout so rate-limited runs finish in ~1–2 seconds without aggravating throttling.
 
 ---
 
@@ -65,78 +65,73 @@ Because `googletrans` uses public Google Translate endpoints without an official
    cd googletrans-test
    ```
 
-2. **Install dependencies:**
+2. **Install runtime dependency (all that is needed for `generate_report.py` and the async runner):**
    ```bash
    pip install -r requirements.txt
    ```
+   *(Optional, for running via `pytest` locally: `pip install -e ".[dev]"`)*
 
 ---
 
 ## Running the Tests
 
-### Option A: Run Pytest Suite
+### Option A: Run Streamlined Async Suite Directly (Fastest, no `pytest` needed)
+```bash
+python tests/test_googletrans.py
+```
+
+### Option B: Run via Pytest (Optional)
 ```bash
 pytest
 ```
 
-### Option B: Run Unittest Suite
-```bash
-python -m unittest discover -s tests -p "test_unittest_*.py"
-```
-
-### Option C: Generate Interactive HTML Report
-To run both suites and generate the GitHub Pages report in `public/index.html`:
+### Option C: Run Tests & Generate Interactive HTML Dashboard
 ```bash
 python generate_report.py
 ```
-To quickly render `public/index.html` and `data/heatmap.svg` from existing `data/history.json` without executing tests:
+To quickly render `public/index.html` and SVG heatmaps from existing `data/history.csv` without executing network tests (uses Python stdlib only):
 ```bash
 python generate_report.py --skip-tests
 ```
-Open `public/index.html` in your web browser to view the interactive test report with collapsible run details.
 
 ---
 
 ## Continuous Integration & GitHub Pages
 
-Testing and deployment workflows are decoupled for performance:
 1. **Push to `main` / `master` (`.github/workflows/deploy-pages.yml`):**
-   - Triggers immediately on every push to update GitHub Pages.
-   - Runs `python generate_report.py --skip-tests` to quickly build `public/index.html`, `data/heatmap.svg`, and `data/hourly_heatmap.svg` directly from the committed test history in `data/history.json`.
-   - Deploys to GitHub Pages in seconds without running tests or encountering 429 timeouts.
-2. **Scheduled & Manual Test Suite (`.github/workflows/run-tests.yml`):**
-   - Triggers on hourly schedule (`:13 UTC` every hour) or manual `workflow_dispatch`.
-   - Installs dependencies, runs both test suites via `python generate_report.py`, appends execution telemetry to `data/history.json`, updates `data/heatmap.svg` and `data/hourly_heatmap.svg`, commits the new history, and deploys the updated dashboard to GitHub Pages.
+   - Checks out code from `main` and telemetry from the orphan `data` branch into `data/`.
+   - Runs `python generate_report.py --skip-tests` (stdlib only, no `pip install`) to render `public/index.html`.
+   - Deploys to GitHub Pages.
+2. **Test Execution Workflow (`.github/workflows/run-tests.yml`):**
+   - Checks out code from `main` and telemetry from the orphan `data` branch into `data/`.
+   - Installs only `googletrans==4.0.2`, runs `python generate_report.py` in-process, force-pushes a single clean commit to the orphan `data` branch (`history.csv`, `latest_run.json`, and 4 SVG heatmaps), and deploys `public/` to GitHub Pages.
 
 ---
 
 ## Project Structure
 
 ```
-googletrans-test/
+googletrans-test/ (main branch)
 ├── .github/
 │   └── workflows/
-│       ├── deploy-pages.yml  # Fast GitHub Pages deploy workflow on push
-│       └── run-tests.yml     # Scheduled hourly & manual test execution workflow
-├── data/
-│   ├── heatmap.svg           # Rendered SVG yearly daily activity heatmap (default)
-│   ├── heatmap_dark.svg      # Rendered SVG yearly daily activity heatmap (dark theme)
-│   ├── heatmap_light.svg     # Rendered SVG yearly daily activity heatmap (light theme)
-│   ├── hourly_heatmap.svg    # Rendered SVG past 53 days 24-hour matrix (default)
-│   ├── hourly_heatmap_dark.svg   # Rendered SVG past 53 days 24-hour matrix (dark theme)
-│   ├── hourly_heatmap_light.svg  # Rendered SVG past 53 days 24-hour matrix (light theme)
-│   └── history.json          # Appending execution records history
-├── public/
-│   └── index.html            # Generated test dashboard for GitHub Pages
+│       ├── deploy-pages.yml      # Fast GitHub Pages deploy workflow on push
+│       └── run-tests.yml         # Test execution + orphan data branch update + deploy
 ├── tests/
-│   ├── test_pytest_suite.py  # Pytest test cases
-│   └── test_unittest_suite.py# Unittest test cases
-├── generate_heatmap.py       # SVG calendar heatmap generator
-├── generate_report.py        # Custom HTML report generator (--skip-tests supported)
-├── AGENTS.md                 # Guidelines for agentic development
-├── CHANGELOG.md              # Project version history & release notes
-├── pyproject.toml            # Project configuration
-├── pytest.ini                # Pytest configuration
-├── requirements.txt          # Requirements file
-└── README.md                 # Project documentation
+│   └── test_googletrans.py       # Streamlined shared-client async suite (+ optional pytest wrappers)
+├── generate_heatmap.py           # Dark & light SVG calendar heatmap generator
+├── generate_report.py            # CSV history consolidator & HTML report generator
+├── AGENTS.md                     # Guidelines for agentic development
+├── CHANGELOG.md                  # Project version history & release notes
+├── pyproject.toml                # Project configuration
+├── pytest.ini                    # Pytest configuration
+├── requirements.txt              # Minimal runtime dependency (googletrans==4.0.2)
+└── README.md                     # Project documentation
+
+data branch (orphan, single commit)
+├── history.csv                   # Consolidated hourly summary records (1 row per date+hour)
+├── latest_run.json               # Detailed per-test results for the most recent run only
+├── heatmap_dark.svg              # Yearly daily heatmap (dark theme)
+├── heatmap_light.svg             # Yearly daily heatmap (light theme)
+├── hourly_heatmap_dark.svg       # Past 53 days 24-hour matrix (dark theme)
+└── hourly_heatmap_light.svg      # Past 53 days 24-hour matrix (light theme)
 ```

@@ -1,45 +1,46 @@
 # AGENTS.md
 
-Welcome! This repository contains test suites, custom test report generators, and CI/CD automation for validating the Python `googletrans` library (version 4.0.2) - Version 1.0.5.
+Welcome! This repository contains a streamlined test suite, custom test report generator, and CI/CD automation for validating the Python `googletrans` library (version 4.0.2) - Version 1.1.0.
 
 ## Instructions for AI Agents & Developers
 
 ### Overview
-`googletrans` is a free and unlimited Python library that implements the Google Translate API. Starting with version 4.0.0+, `googletrans` uses `httpx` internally and many methods (such as `Translator.translate` and `Translator.detect`) are **asynchronous coroutines**.
+`googletrans` is a free and unlimited Python library that implements the Google Translate API. Starting with version 4.0.0+, `googletrans` uses `httpx` internally and methods such as `Translator.translate` and `Translator.detect` are **asynchronous coroutines**.
 
 ### Code Conventions & Guidelines
-- **Asynchronous Execution:** Always call `Translator` methods within an async context (`await translator.translate(...)`) or wrap them in `asyncio.run(...)` when writing synchronous wrappers or tests.
-- **Testing Requirements:** Tests are split into two independent test runners:
-  1. `pytest` suite in `tests/test_pytest_suite.py`
-  2. `unittest` suite in `tests/test_unittest_suite.py`
-- **Error Handling:** Google Translate endpoints can return HTTP 429 (Too Many Requests) or JSON parsing errors when rate-limited. Test cases should gracefully handle rate limits when appropriate.
+- **Asynchronous Execution:** Always call `Translator` methods within an async context (`await translator.translate(...)`) and reuse a single `Translator` / `httpx.AsyncClient` instance per test run to minimize connection overhead.
+- **Streamlined Test Runner:** Tests live in `tests/test_googletrans.py`. It exposes `run_suite()` for direct in-process execution (no `pytest` needed in CI) alongside optional `pytest` wrappers for local runs.
+- **Fail-Fast Error Handling:** Google Translate endpoints can return HTTP 429 (Too Many Requests) or silently return source text unchanged (as-is fallback). A canary check runs first and immediately short-circuits remaining network checks on HTTP 429 or timeout.
 
 ### Commands to Run Tests & Verification
-- **Run Pytest Suite:**
+- **Run Streamlined Suite Directly:**
   ```bash
-  pytest tests/test_pytest_suite.py
+  python tests/test_googletrans.py
   ```
-- **Run Unittest Suite:**
+- **Run via Pytest (Optional, requires dev extras):**
   ```bash
-  python -m unittest discover -s tests -p "test_unittest_*.py"
+  pytest tests/test_googletrans.py
   ```
-- **Generate Custom Test Report (Run tests & update history):**
+- **Run Tests & Generate Report:**
   ```bash
   python generate_report.py
   ```
-  This command executes both test suites and generates `public/index.html` for GitHub Pages deployment. It appends the run entry to `data/history.json` and updates `data/heatmap.svg` and `data/hourly_heatmap.svg`.
-- **Render Dashboard from Existing History (Fast, no tests run):**
+  Executes the streamlined async suite in-process, updates consolidated hourly history in `data/history.csv`, writes latest run details to `data/latest_run.json`, regenerates dark/light SVGs in `data/`, and builds `public/index.html`.
+- **Render Dashboard from Existing History (Fast, stdlib only, no tests run):**
   ```bash
   python generate_report.py --skip-tests
   ```
 
-### History Tracking & Heatmap Rules
-- `data/history.json` is an appending JSON list of test execution records containing `date`, `timestamp`, `total`, `passed`, `failed`, `rate_limit`, and `trigger` ("scheduled" or "manually triggered").
-- **Daily Heatmap (`data/heatmap.svg`):** For dates with multiple run entries, `generate_heatmap.py` interprets the growing history by selecting the worst result (highest failure count / lowest pass count) for rendering that day's heatmap tile.
-- **Hourly Heatmap (`data/hourly_heatmap.svg`):** Visualizes the past 53 days across 24 hourly rows (00:00 to 23:00). For (date, hour) slots with multiple run entries, it selects the worst result for rendering that hour's heatmap tile.
+### History Tracking, Orphan `data` Branch & Heatmap Rules
+- Telemetry files (`data/history.csv`, `data/latest_run.json`, `data/*.svg`) are ignored on `main` and stored on a **single-commit orphan `data` branch** updated by CI.
+- `data/history.csv` stores **at most one consolidated summary row per `(date, hour)`** (`timestamp,total,passed,failed,rate_limit,trigger`), keeping the worst result (highest failure count / lowest pass count) when multiple runs occur in the same hour.
+- `data/latest_run.json` retains detailed per-test logs for only the most recent run.
+- **Daily Heatmap (`data/heatmap_dark.svg`, `data/heatmap_light.svg`):** Selects the worst result per date across all hourly entries for that day.
+- **Hourly Heatmap (`data/hourly_heatmap_dark.svg`, `data/hourly_heatmap_light.svg`):** Visualizes the past 53 days across 24 hourly rows (00:00 to 23:00).
 
 ### Verification Checklist
 Before committing any changes:
-1. Ensure both `pytest` and `unittest` run cleanly without syntax errors.
-2. Run `python generate_report.py` to confirm that `public/index.html` builds correctly.
-3. Check that no sensitive tokens or environment variables are leaked.
+1. Ensure `tests/test_googletrans.py` and `generate_report.py` have no syntax errors.
+2. Run `python generate_report.py --skip-tests` (and `python generate_report.py` when `googletrans` is installed) to confirm `public/index.html` and the 4 SVG heatmaps build cleanly.
+3. Ensure `data/` and `public/` are not committed to `main`.
+4. Check that no sensitive tokens or environment variables are leaked.

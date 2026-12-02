@@ -221,3 +221,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Telemetry data (stored on orphan 'data' branch) & generated Pages output
+/data/
+/public/

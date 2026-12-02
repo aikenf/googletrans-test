@@ -472,13 +472,14 @@ def generate_hourly_html_heatmap(history, end_date=None, num_days=53, theme="dar
 
 if __name__ == "__main__":
     from generate_report import load_history
-    history = load_history("data/history.json")
+    history = load_history("data/history.csv")
 
     dark_svg = generate_svg_heatmap(history, theme="dark")
     hourly_dark_svg = generate_hourly_svg_heatmap(history, theme="dark")
     light_svg = generate_svg_heatmap(history, theme="light")
     hourly_light_svg = generate_hourly_svg_heatmap(history, theme="light")
 
+    os.makedirs("data", exist_ok=True)
     with open("data/heatmap_dark.svg", "w", encoding="utf-8") as f:
         f.write(dark_svg)
     with open("data/hourly_heatmap_dark.svg", "w", encoding="utf-8") as f:
@@ -489,9 +490,4 @@ if __name__ == "__main__":
     with open("data/hourly_heatmap_light.svg", "w", encoding="utf-8") as f:
         f.write(hourly_light_svg)
 
-    with open("data/heatmap.svg", "w", encoding="utf-8") as f:
-        f.write(dark_svg)
-    with open("data/hourly_heatmap.svg", "w", encoding="utf-8") as f:
-        f.write(hourly_dark_svg)
-
-    print("Generated data/heatmap_dark.svg, data/heatmap_light.svg, data/hourly_heatmap_dark.svg, data/hourly_heatmap_light.svg, data/heatmap.svg, and data/hourly_heatmap.svg")
+    print("Generated data/heatmap_dark.svg, data/heatmap_light.svg, data/hourly_heatmap_dark.svg, and data/hourly_heatmap_light.svg")
